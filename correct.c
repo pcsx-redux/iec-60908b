@@ -90,7 +90,12 @@ static unsigned q_index(unsigned line, unsigned k) {
 //                           errors; this line cannot fix it alone (the partner
 //                           channel must), so report no progress.
 // Returns 1 if it changed a symbol, 0 otherwise.
-static int correct_line(uint8_t* ecc_data, unsigned line, unsigned n, unsigned (*index)(unsigned, unsigned)) {
+//
+// The syndromes are computed by line_syndromes, which reads ecc_data as is: the
+// caller is responsible for the header bytes being zero, as the ECC definition
+// requires. correct_sector blanks them in place; check_ecc works on a copy.
+static void line_syndromes(const uint8_t* ecc_data, unsigned line, unsigned n, unsigned (*index)(unsigned, unsigned),
+                           uint8_t* s0_out, uint8_t* s1_out) {
     uint8_t s0 = 0;
     uint8_t s1 = 0;
     for (unsigned k = 0; k < n; k++) {
@@ -98,6 +103,13 @@ static int correct_line(uint8_t* ecc_data, unsigned line, unsigned n, unsigned (
         s0 ^= sym;
         s1 ^= gf_mul(sym, gf_exp_table[n - 1 - k]);
     }
+    *s0_out = s0;
+    *s1_out = s1;
+}
+
+static int correct_line(uint8_t* ecc_data, unsigned line, unsigned n, unsigned (*index)(unsigned, unsigned)) {
+    uint8_t s0, s1;
+    line_syndromes(ecc_data, line, n, index, &s0, &s1);
 
     if (s0 == 0 && s1 == 0) return 0;  // clean line
     if (s0 == 0 || s1 == 0) return 0;  // two or more errors, not ours to fix
@@ -139,6 +151,34 @@ int check_edc(const uint8_t* sector) {
     if (mode != 2) return 1;  // not a Mode 2 sector; nothing to verify here
     unsigned form = (sector[18] & 0x20) ? 2 : 1;
     return edc_matches(sector, form);
+}
+
+// --- ECC verification -----------------------------------------------------
+
+// A line is a valid codeword exactly when both of its syndromes are zero, so
+// verifying the ECC is the first half of correct_line with no repair attempt.
+// Since the Q lines also cover the P parity, and both channels cover the EDC,
+// this checks every ECC-protected byte against the stored parity. The sector is
+// const, so rather than blanking its header in place the way correct_sector
+// does, we work on a copy of the body (header through Q parity) with the four
+// header bytes zeroed.
+int check_ecc(const uint8_t* sector) {
+    uint8_t mode = sector[15];
+    if (mode != 2) return 1;          // not a Mode 2 sector; nothing to verify here
+    if (sector[18] & 0x20) return 1;  // Form 2 carries no ECC
+
+    uint8_t ecc_data[2352 - 12];
+    for (unsigned i = 0; i < sizeof(ecc_data); i++) ecc_data[i] = (i < 4) ? 0 : sector[12 + i];
+    uint8_t s0, s1;
+    for (unsigned line = 0; line < 86; line++) {
+        line_syndromes(ecc_data, line, 26, p_index, &s0, &s1);
+        if (s0 != 0 || s1 != 0) return 0;
+    }
+    for (unsigned line = 0; line < 52; line++) {
+        line_syndromes(ecc_data, line, 45, q_index, &s0, &s1);
+        if (s0 != 0 || s1 != 0) return 0;
+    }
+    return 1;
 }
 
 // --- The corrector --------------------------------------------------------
