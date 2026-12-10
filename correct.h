@@ -37,6 +37,15 @@ extern "C" {
 // Form 1 and Form 2; any other sector type returns 1.
 int check_edc(const uint8_t* sector);
 
+// Verify the sector's P and Q ECC against its own stored bytes, without
+// changing anything. Returns 1 if every P and Q line is consistent, 0
+// otherwise. Unlike check_edc, this covers the EDC field itself, so a sector
+// whose stored EDC is wrong but whose ECC was generated over that wrong EDC
+// passes here and fails check_edc. As with the encoder, the four header bytes
+// are taken as zero. Only Mode 2 Form 1 carries ECC; Form 2 and any other
+// sector type return 1.
+int check_ecc(const uint8_t* sector);
+
 // Attempt to repair a Mode 2 Form 1 sector in place using its P and Q ECC,
 // iterating the two channels until the EDC validates or no further progress is
 // possible. Returns:
